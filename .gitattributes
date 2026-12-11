@@ -1,0 +1,2 @@
+# Files are served byte-for-byte to the launcher, which checks their sha256.
+* -text

@@ -1,0 +1,74 @@
+{
+  "name": "Midnight client",
+  "version": "1.0.0",
+  "launcher_version": "1.0.0",
+  "launcher_sha256": "0e6c7e47af2e55ec4014851b798fa5a74332d11ef5755ce6da7a69642b0cb3c6",
+  "published": "2026-12-11T19:51:55Z",
+  "files": [
+    {
+      "path": "custom_scripts/zm/classes/init.gsc",
+      "sha256": "9f30010da33b6450f76dd8b1f05dc331ecc94e0cf60c4b3fb69ee0a5e38c0ed4",
+      "size": 53674
+    },
+    {
+      "path": "custom_scripts/zm/headquarters/init.gsc",
+      "sha256": "b2328e90c01ee8a0cf54becbd8c60d8f825aa6955afbeb524ff8b8f44c5c464e",
+      "size": 171372
+    },
+    {
+      "path": "custom_scripts/zm/headquarters/roguelike.gsc",
+      "sha256": "1f5a654a6780c60db5806f696ec59f90f34a8c20fc383c2219a5d7f1adfce89c",
+      "size": 11055
+    },
+    {
+      "path": "custom_scripts/zm/midnight_menu/init.gsc",
+      "sha256": "4224256ffb3be07b273c3f226603a5090d1426998ba37eba6780ff02b9c727c5",
+      "size": 84557
+    },
+    {
+      "path": "custom_scripts/zm/midnight_menu/late_join.gsc",
+      "sha256": "3cbea2edddc2ceb68330ba3de0a516d6a361afbbb79fff867a072b9044e1d357",
+      "size": 1779
+    },
+    {
+      "path": "custom_scripts/zm/midnight_menu/map_vote.gsc",
+      "sha256": "25d01eb0b01089c8e793130f5e619f113084c05055c0918cebd84a9d81287b2b",
+      "size": 39107
+    },
+    {
+      "path": "custom_scripts/zm/midnight_menu/README.md",
+      "sha256": "5e6527d5745f490ffb0631b5e1a64138c591280db66454a11bc3929a4745dfbe",
+      "size": 5066
+    },
+    {
+      "path": "custom_scripts/zm/more_players/init.gsc",
+      "sha256": "aa635608ea0af9ada4ce3d6aa626d9caea7d77435735854ab77dbccea0db2fe0",
+      "size": 6213
+    },
+    {
+      "path": "custom_scripts/zm/permissions/init.gsc",
+      "sha256": "71b187877143cb34d76481fe5f253f55349c44ce33daeba11a37a502a3984094",
+      "size": 106268
+    },
+    {
+      "path": "custom_scripts/zm/pregame/init.gsc",
+      "sha256": "ce7b52795341280a4bb1f6f5f5ad2fe45e5b78a37715a6f6428973324b1e88df",
+      "size": 28039
+    },
+    {
+      "path": "ui_scripts/lp_join_midnight/__init__.lua",
+      "sha256": "e4e122f3f05b2b2cc99a7d35e948f23bb690b4ab36d402df80325d508c839ead",
+      "size": 1545
+    },
+    {
+      "path": "ui_scripts/lp_midnight/__init__.lua",
+      "sha256": "c8346f0e8c11995e66e7cacc288c95817b1904007ff91c7a52da7e9dd16bb265",
+      "size": 31044
+    },
+    {
+      "path": "ui_scripts/lp_permissions/__init__.lua",
+      "sha256": "6b2b83b447bae68e5cdaa6dc8148b8f756ffc7da0fa05359838a55e6e1489ce8",
+      "size": 32025
+    }
+  ]
+}
