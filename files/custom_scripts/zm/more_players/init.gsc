@@ -1,3 +1,14 @@
+#using scripts\shared\clientfield_shared;
+#using scripts\shared\demo_shared;
+#using scripts\shared\laststand_shared;
+#using scripts\shared\util_shared;
+#using scripts\shared\visionset_mgr_shared;
+#using scripts\zm\_zm_laststand;
+#using scripts\zm\_zm_perks;
+#using scripts\zm\_zm_pers_upgrades_functions;
+#using scripts\zm\_zm_stats;
+#using scripts\zm\_zm_utility;
+
 #namespace more_players;
 
 // More than 4 players in Zombies. The player cap itself is com_maxclients in ptero_zombies.cfg
@@ -13,6 +24,11 @@
 //      player 5+ crashed the server (seen when player 5 took a gum). Players 1-4 keep the
 //      stock behaviour; for 5+ those engine writes are skipped. Same approach as the
 //      "[ZM] All-around Enhancement" mod's 8-player support.
+//   5. Reviving: the stock revive gives the REVIVER stats, XP and a telemetry record before it
+//      clears the downed marker. For a reviver in slot 5+ one of those fails and the rest of the
+//      revive never runs (player is up, but the marker stays and weapons may not come back).
+//      revive_success and auto_revive are stock copies that skip the reviver's stat calls for
+//      slot 5+ (2026-12-12; stock source: decomp/stock, zm_common.ff).
 // Turn off with: set plugin_more_players 0
 function autoexec __init__()
 {
@@ -207,4 +223,129 @@ detour scripts\zm\_zm_stats::increment_challenge_stat(stat_name, amount)
         return;
 
     self addplayerstat(stat_name, amount);
+}
+
+// Reviver stat calls are only safe for slots 0-3 (see 5. above).
+function stats_slot(player)
+{
+    return isplayer(player) && (player getentitynumber()) < 4;
+}
+
+// Stock zm_laststand::revive_success; the reviver's stats, XP and telemetry are skipped for
+// slot 5+ so the marker clean-up below always runs.
+detour scripts\zm\_zm_laststand::revive_success(reviver, b_track_stats)
+{
+    if (!isdefined(b_track_stats))
+        b_track_stats = 1;
+
+    if (!isplayer(self))
+    {
+        self notify("player_revived", reviver);
+        return;
+    }
+
+    if (isdefined(b_track_stats) && b_track_stats)
+        demo::bookmark("zm_player_revived", gettime(), reviver, self);
+
+    self notify("player_revived", reviver);
+    reviver notify("player_did_a_revive", self);
+    self reviveplayer();
+    self zm_perks::perk_set_max_health_if_jugg("health_reboot", 1, 0);
+
+    if (isdefined(self.pers_upgrades_awarded["perk_lose"]) && self.pers_upgrades_awarded["perk_lose"])
+        self thread zm_pers_upgrades_functions::pers_upgrade_perk_lose_restore();
+
+    tracked = stats_slot(reviver);
+    if (!(isdefined(level.isresetting_grief) && level.isresetting_grief) && (isdefined(b_track_stats) && b_track_stats))
+    {
+        reviver.revives++;
+        if (tracked)
+        {
+            reviver zm_stats::increment_client_stat("revives");
+            reviver zm_stats::increment_player_stat("revives");
+            reviver zm_laststand::xp_revive_once_per_round(self);
+            self recordplayerrevivezombies(reviver);
+        }
+        reviver.upgrade_fx_origin = self.origin;
+    }
+
+    if (tracked && zm_utility::is_classic() && (isdefined(b_track_stats) && b_track_stats))
+        zm_pers_upgrades_functions::pers_increment_revive_stat(reviver);
+
+    if (tracked && isdefined(b_track_stats) && b_track_stats)
+        reviver thread zm_laststand::check_for_sacrifice();
+
+    self clientfield::set("zmbLastStand", 0);
+    self.revivetrigger delete();
+    self.revivetrigger = undefined;
+    self laststand::cleanup_suicide_hud();
+    self util::delay(2.0, "death", &zm_laststand::set_ignoreme, 0);
+    visionset_mgr::deactivate("visionset", "zombie_last_stand", self);
+    visionset_mgr::deactivate("visionset", "zombie_death", self);
+    wait 0.05;
+    self zm_laststand::laststand_enable_player_weapons();
+}
+
+// Stock zm_laststand::auto_revive (gums, remote revives); same reviver stat skip for slot 5+,
+// so "player_revived" and the weapon hand-back always run.
+detour scripts\zm\_zm_laststand::auto_revive(reviver, dont_enable_weapons)
+{
+    if (isdefined(self.revivetrigger))
+    {
+        self.revivetrigger.auto_revive = 1;
+
+        if (self.revivetrigger.beingrevived == 1)
+        {
+            while (true)
+            {
+                if (!isdefined(self.revivetrigger) || self.revivetrigger.beingrevived == 0)
+                    break;
+
+                util::wait_network_frame();
+            }
+        }
+
+        if (isdefined(self.revivetrigger))
+            self.revivetrigger.auto_trigger = 0;
+    }
+
+    self reviveplayer();
+    self zm_perks::perk_set_max_health_if_jugg("health_reboot", 1, 0);
+    self clientfield::set("zmbLastStand", 0);
+    self notify("stop_revive_trigger");
+
+    if (isdefined(self.revivetrigger))
+    {
+        self.revivetrigger delete();
+        self.revivetrigger = undefined;
+    }
+
+    self laststand::cleanup_suicide_hud();
+    visionset_mgr::deactivate("visionset", "zombie_last_stand", self);
+    visionset_mgr::deactivate("visionset", "zombie_death", self);
+    self notify("clear_red_flashing_overlay");
+    self allowjump(1);
+    self util::delay(2.0, "death", &zm_laststand::set_ignoreme, 0);
+    self.laststand = undefined;
+
+    if (!(isdefined(level.isresetting_grief) && level.isresetting_grief))
+    {
+        if (isplayer(reviver))
+        {
+            reviver.revives++;
+            if (stats_slot(reviver))
+            {
+                reviver zm_stats::increment_client_stat("revives");
+                reviver zm_stats::increment_player_stat("revives");
+                self recordplayerrevivezombies(reviver);
+            }
+            demo::bookmark("zm_player_revived", gettime(), reviver, self);
+        }
+    }
+
+    self notify("player_revived", reviver);
+    wait 0.05;
+
+    if (!isdefined(dont_enable_weapons) || dont_enable_weapons == 0)
+        self zm_laststand::laststand_enable_player_weapons();
 }

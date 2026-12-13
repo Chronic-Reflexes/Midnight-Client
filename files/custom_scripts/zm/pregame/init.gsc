@@ -279,6 +279,9 @@ function bring_in_spectators()
             continue;
         if (isdefined(player.pregame_spawn_try) && gettime() - player.pregame_spawn_try < 2000)
             continue;
+        // Spawning a player whose game is still loading sends them more than it can take.
+        if (isdefined(level.midnight_player_loaded) && !(player [[level.midnight_player_loaded]]()))
+            continue;
         player.pregame_spawn_try = gettime();
         if (!isdefined(player.spectator_respawn))
         {
@@ -290,24 +293,29 @@ function bring_in_spectators()
     }
 }
 
-// True once the player's game has finished loading. Script cannot ask the game directly, so it
-// waits for the player to look around or press something: a game that is still loading sends
-// neither. After pregame_settle_time seconds (30) the window opens anyway.
+// True once the player's game has finished loading. midnight_menu/join_ready.gsc decides
+// (client report, a button press or looking around). Without it, this falls back to waiting
+// for the player to look around or press something. There is no time limit: opening the
+// window on a game that was still loading (the old 30 second fallback) dropped players on
+// big maps like Kowloon with EXE_ERR_RELIABLE_CYCLED_OUT.
 function settled()
 {
     if (is_true(self.pregame_settled))
         return true;
-    angles = self getplayerangles();
-    if (!isdefined(self.pregame_seen_angles))
-    {
-        self.pregame_seen_angles = angles;
+    if (!isdefined(self.pregame_seen_time))
         self.pregame_seen_time = gettime();
-        return false;
+    if (isdefined(level.midnight_player_loaded))
+        loaded = self [[level.midnight_player_loaded]]();
+    else
+    {
+        angles = self getplayerangles();
+        if (!isdefined(self.pregame_seen_angles))
+            self.pregame_seen_angles = angles;
+        turned = abs(angles[0] - self.pregame_seen_angles[0]) + abs(angles[1] - self.pregame_seen_angles[1]) > 0.5;
+        loaded = turned || self usebuttonpressed() || self attackbuttonpressed() || self meleebuttonpressed() ||
+            self adsbuttonpressed() || self jumpbuttonpressed();
     }
-    turned = abs(angles[0] - self.pregame_seen_angles[0]) + abs(angles[1] - self.pregame_seen_angles[1]) > 0.5;
-    pressed = self usebuttonpressed() || self attackbuttonpressed() || self meleebuttonpressed() ||
-        self adsbuttonpressed() || self jumpbuttonpressed();
-    if (turned || pressed || gettime() - self.pregame_seen_time >= 1000 * getdvarint("pregame_settle_time", 30))
+    if (loaded)
     {
         self.pregame_settled = true;
         logprint("PREGAME settled player=" + self.name + " waited=" + int((gettime() - self.pregame_seen_time) / 1000) + "s\n");

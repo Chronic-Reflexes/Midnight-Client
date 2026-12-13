@@ -52,6 +52,9 @@ function bring_back_spectators()
             continue;
         if (!isdefined(player.spectator_respawn))
             continue;
+        // Still loading: spawning them now can drop them. The next round tries again.
+        if (isdefined(level.midnight_player_loaded) && !(player [[level.midnight_player_loaded]]()))
+            continue;
 
         player zm::spectator_respawn_player();
         brought++;

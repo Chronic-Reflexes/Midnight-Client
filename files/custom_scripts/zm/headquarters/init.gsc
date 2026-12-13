@@ -47,8 +47,7 @@ function start()
     wait(1);
     zm::register_player_damage_callback(&block_sentry_damage);
     hook_damage();
-    if (!is_roguelike())
-        restore_box();
+    restore_box();
     level thread watch_game_mode();
     level thread track_round();
     level thread load_player_settings();
@@ -128,11 +127,6 @@ function class_reserves(player)
 // The player gets "hq_temp_box_done" with true when it is placed.
 function place_temp_box(player)
 {
-    if (is_roguelike())
-    {
-        player iprintln("HQ boxes are off in Roguelike mode");
-        return false;
-    }
     if (isdefined(player.hq_placing) && player.hq_placing)
         return false;
     player thread preview_box(undefined, true);
@@ -282,6 +276,8 @@ function upgrade_cost(mark)
 
 function upgrade_sentry()
 {
+    if (self rogue_shop_locked())
+        return;
     mark = self sentry_mark() + 1;
     cost = self class_price(upgrade_cost(mark));
     if (!can_upgrade(mark - 1) || !self can_afford(cost))
@@ -423,11 +419,6 @@ function restore_box()
 // it, melee turns it 15 degrees, fire cancels. Aim at the floor within hq_place_range.
 function place_box(player)
 {
-    if (is_roguelike())
-    {
-        player iprintln("HQ boxes are off in Roguelike mode");
-        return;
-    }
     if (isdefined(player.hq_placing) && player.hq_placing)
         return;
     if (box_list().size >= max_boxes())
@@ -841,11 +832,6 @@ function bob_icon()
 // card with Teleport, Move and Delete, and the last row places a new box.
 function open_box_list(player)
 {
-    if (is_roguelike())
-    {
-        player iprintln("HQ boxes are off in Roguelike mode");
-        return;
-    }
     player thread box_list_window();
 }
 
@@ -1070,6 +1056,8 @@ function menu_tabs()
     settings = spawnstruct();
     settings.id = "settings";
     settings.label = "Settings";
+    if (is_roguelike())
+        return array(armory, players, settings);
     return array(armory, ordnance, enhancements, players, settings);
 }
 
@@ -1474,6 +1462,9 @@ function load_player_settings()
         {
             player = players[index];
             if (!isdefined(player) || isdefined(player.hq_settings_loaded) || !isdefined(player.sessionstate))
+                continue;
+            // Wait until their game has finished loading before building their HUD.
+            if (isdefined(level.midnight_player_loaded) && !(player [[level.midnight_player_loaded]]()))
                 continue;
             player.hq_settings_loaded = true;
             player.hq_counter_wanted = player stored_setting("counter", false);
@@ -2085,7 +2076,10 @@ function armory_page()
     weapons_row = page_row("Purchase weapon", "weapons");
     attachments_row = page_row("Purchase attachments", "attachments");
 
-    page.rows = array(ammo_row, grenade_row, equipment_row, perks_row, weapons_row, attachments_row);
+    if (is_roguelike())
+        page.rows = array(ammo_row, grenade_row, equipment_row, weapons_row, attachments_row);
+    else
+        page.rows = array(ammo_row, grenade_row, equipment_row, perks_row, weapons_row, attachments_row);
     return page;
 }
 
@@ -2217,6 +2211,8 @@ function perks_total(list)
 
 function buy_all_perks()
 {
+    if (self rogue_shop_locked())
+        return;
     if (!isdefined(self.num_perks))
         return;
 
@@ -3195,6 +3191,8 @@ function sentry_cost()
 
 function buy_sentry()
 {
+    if (self rogue_shop_locked())
+        return;
     if (self live_sentries(false) >= self sentry_limit())
     {
         if (self sentry_limit() > 1)
@@ -3692,6 +3690,8 @@ function esentry_hits_for(mark)
 
 function upgrade_esentry()
 {
+    if (self rogue_shop_locked())
+        return;
     mark = self esentry_mark() + 1;
     cost = self class_price(esentry_upgrade_cost(mark));
     if (!can_upgrade(mark - 1) || !self can_afford(cost))
@@ -3724,6 +3724,8 @@ function esentry_weapon()
 
 function buy_esentry()
 {
+    if (self rogue_shop_locked())
+        return;
     if (self live_sentries(true) >= self sentry_limit())
     {
         if (self sentry_limit() > 1)
@@ -4095,6 +4097,8 @@ function base_name(weapon)
 
 function buy_enhancement(kind)
 {
+    if (self rogue_shop_locked())
+        return;
     key = kind;
     what = "Upgraded";
     if (kind == "weapon")
@@ -5345,8 +5349,8 @@ function damage_cap(value)
 
 
 // ---------------------------------------------------------------- Roguelike mode
-// The pregame plugin's mode vote sets level.midnight_game_mode. In Roguelike there are no
-// HQ boxes; instead the roguelike script offers three of the items below after every round,
+// The pregame plugin's mode vote sets level.midnight_game_mode. In Roguelike the HQ box only
+// sells Armory items; the roguelike script offers three of the items below after every round,
 // for free. Normal mode keeps the HQ box as it is.
 
 function is_roguelike()
@@ -5362,10 +5366,20 @@ function watch_game_mode()
     if (!is_roguelike())
         return;
 
-    // Boxes were restored before the vote. Take them down but keep the saved spots.
-    boxes = box_list();
-    for (index = 0; index < boxes.size; index++)
-        clear_box_parts(boxes[index]);
+    // The HQ boxes stay up in Roguelike, but only for the Armory, Players and Settings:
+    // enhancements, perks and ordnance come from the free picks instead (rogue_shop_locked).
+    logprint("HQ roguelike: box open, enhancements / perks / ordnance not for sale\n");
+}
+
+// In Roguelike the box sells no enhancements, custom perks, map perks or ordnance; those
+// come from the round picks. Free grants (the picks themselves, hq_free) still go through.
+function rogue_shop_locked()
+{
+    if (!is_roguelike() || (isdefined(self.hq_free) && self.hq_free) ||
+        (isdefined(self.hq_free_place) && self.hq_free_place))
+        return false;
+    self iprintln("Not for sale in Roguelike mode: pick it at the end of a round");
+    return true;
 }
 
 function rogue_offer(kind, value, group, title, desc)
@@ -5423,16 +5437,21 @@ function rogue_pool()
             pool[pool.size] = rogue_offer("perk", missing[index].perk, "PERK", perk_label(missing[index].perk), "The map's perk, free");
     }
 
-    if (!isdefined(self.hq_sentry) && map_weapons("lmg").size > 0)
-        pool[pool.size] = rogue_offer("sentry", false, "ORDNANCE", "Sentry Gun", "Place it now, it fights until the round ends");
-    if (can_upgrade(self sentry_mark()) && map_weapons("lmg").size > 0)
-        pool[pool.size] = rogue_offer("sentry_up", false, "ORDNANCE", "Sentry Upgrade " + mark_name(self sentry_mark() + 1), "Fewer shots to kill, more points per shot");
-    if (isdefined(esentry_weapon()))
+    // Sentries (turrets) are only in the pool for the Engineer class (classes plugin gives
+    // Engineers an extra sentry, "sentry_extra"); everyone else never sees them.
+    if (class_num(self, "sentry_extra", 0) > 0)
     {
-        if (!isdefined(self.hq_esentry))
-            pool[pool.size] = rogue_offer("sentry", true, "ORDNANCE", "Explosive Sentry", "Place it now, rockets until the round ends");
-        if (can_upgrade(self esentry_mark()))
-            pool[pool.size] = rogue_offer("esentry_up", true, "ORDNANCE", "Explosive Sentry Upgrade " + mark_name(self esentry_mark() + 1), "Fewer rockets to kill, more points");
+        if (self live_sentries(false) < self sentry_limit() && map_weapons("lmg").size > 0)
+            pool[pool.size] = rogue_offer("sentry", false, "ORDNANCE", "Sentry Gun", "Place it now, it fights until the round ends");
+        if (can_upgrade(self sentry_mark()) && map_weapons("lmg").size > 0)
+            pool[pool.size] = rogue_offer("sentry_up", false, "ORDNANCE", "Sentry Upgrade " + mark_name(self sentry_mark() + 1), "Fewer shots to kill, more points per shot");
+        if (isdefined(esentry_weapon()))
+        {
+            if (self live_sentries(true) < self sentry_limit())
+                pool[pool.size] = rogue_offer("sentry", true, "ORDNANCE", "Explosive Sentry", "Place it now, rockets until the round ends");
+            if (can_upgrade(self esentry_mark()))
+                pool[pool.size] = rogue_offer("esentry_up", true, "ORDNANCE", "Explosive Sentry Upgrade " + mark_name(self esentry_mark() + 1), "Fewer rockets to kill, more points");
+        }
     }
     return pool;
 }

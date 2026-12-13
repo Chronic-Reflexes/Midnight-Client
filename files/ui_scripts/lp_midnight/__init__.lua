@@ -1110,6 +1110,32 @@ local function poll_open_flag()
 	end
 end
 
+-- Tells the server this game has finished loading ("mm:loaded"), so the server waits for it
+-- before sending a joining player windows and HUD text. The HUD-visible bit is off on the
+-- loading screen. Sent every few seconds while the HUD is up, in case one was lost.
+local loaded_ticks = 0
+
+local function poll_loaded()
+	if Engine.IsVisibilityBitSet == nil or Enum == nil or Enum.UIVisibilityBit == nil
+		or Enum.UIVisibilityBit.BIT_HUD_VISIBLE == nil or Engine.SendMenuResponse == nil then
+		return
+	end
+
+	local ok, visible = pcall(Engine.IsVisibilityBitSet, 0, Enum.UIVisibilityBit.BIT_HUD_VISIBLE)
+
+	if not ok or not (visible == true or visible == 1) then
+		loaded_ticks = 0
+		return
+	end
+
+	loaded_ticks = loaded_ticks - 1
+
+	if loaded_ticks <= 0 then
+		loaded_ticks = 20
+		pcall(Engine.SendMenuResponse, 0, "FullScreenBlack", "mm:loaded")
+	end
+end
+
 -- Tells the server when the scoreboard is open, so the HQ zombie counter and timers can
 -- show only then. Sent on every change, and again every few seconds in case one was lost.
 local scoreboard_open = nil
@@ -1190,6 +1216,7 @@ if LUI.roots ~= nil then
 				if type(event) == "table" and event.name == "mm_open_poll" then
 					poll_open_flag()
 					poll_scoreboard()
+					poll_loaded()
 					return true
 				end
 

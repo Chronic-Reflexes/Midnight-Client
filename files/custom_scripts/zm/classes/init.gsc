@@ -321,12 +321,23 @@ function player_init()
     for (;;)
     {
         self waittill("spawned_player");
+        self wait_loaded();
         if (self active_class() != "none")
             self thread apply_spawn();
         else if (is_true(level.mc_locked) && !is_true(self.mc_late_used) && !is_true(self.mc_late_offered) &&
             getdvarstring("class_late_pick", "1") != "0")
             self thread late_picker();
     }
+}
+
+// Holds until the player's game has finished loading (midnight_menu/join_ready.gsc), so the
+// class HUD and picker are not sent to a game still on the loading screen.
+function wait_loaded()
+{
+    if (!isdefined(level.midnight_player_loaded))
+        return;
+    while (!(self [[level.midnight_player_loaded]]()))
+        wait(0.25);
 }
 
 function activate_class()
@@ -1594,6 +1605,7 @@ function class_hud()
     self endon("disconnect");
     self notify("mc_hud_restart");
     self endon("mc_hud_restart");
+    self wait_loaded();
     if (isdefined(self.mc_hud_name))
     {
         self.mc_hud_name destroy();
