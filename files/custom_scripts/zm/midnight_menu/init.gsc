@@ -1685,12 +1685,17 @@ function mouse_points_watch()
     self endon("disconnect");
     self endon("midnight_mouse_closed");
 
+    // Also sent once a second when the points do not change: the client closes a window the
+    // server has stopped talking to, and tells the server to close one it no longer shows.
     last = -1;
+    ticks = 0;
     while (self mouse_open())
     {
-        if (isdefined(self.score) && self.score != last)
+        ticks++;
+        if (isdefined(self.score) && (self.score != last || ticks >= 4))
         {
             last = self.score;
+            ticks = 0;
             self mouse_print("PT|" + last);
         }
         wait(0.25);

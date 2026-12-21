@@ -878,53 +878,41 @@ function spin_model()
 }
 
 // Medic revives: instant with Quick Revive, otherwise at Quick Revive speed (half of 3s).
+// Done through the stock revive's own per-player hook (self.get_revive_time, read by
+// zm_laststand::revive_get_revive_time when a revive starts), so the stock revive runs to the
+// end and cleans up after itself. Calling revive_success from here in the middle of a stock
+// revive deleted the revive trigger under it: the reviver's "Reviving" text and the revive
+// state were never cleared (sticking revive icons, 2026-12-13).
 function revive_loop()
 {
     level endon("end_game");
     for (;;)
     {
-        wait(0.05);
-        players = getplayers();
-        foreach (downed in players)
+        foreach (player in getplayers())
         {
-            if (!isdefined(downed) || !isalive(downed) || !downed laststand::player_is_in_laststand() ||
-                !isdefined(downed.revivetrigger) || !is_true(downed.revivetrigger.beingrevived))
-            {
-                if (isdefined(downed))
-                    downed.mc_medic_since = undefined;
+            if (!isdefined(player))
                 continue;
-            }
-
-            medic = undefined;
-            foreach (player in players)
+            if (player active_class() == "medic")
             {
-                if (player == downed || player active_class() != "medic" || !isalive(player) ||
-                    player laststand::player_is_in_laststand() || !player usebuttonpressed())
-                    continue;
-                if (distance(player.origin, downed.origin) > 128)
-                    continue;
-                if (!player zm_laststand::is_reviving(downed))
-                    continue;
-                medic = player;
+                player.get_revive_time = &medic_revive_time;
+                player.mc_medic_hook = true;
             }
-            if (!isdefined(medic))
+            else if (is_true(player.mc_medic_hook))
             {
-                downed.mc_medic_since = undefined;
-                continue;
-            }
-            if (!isdefined(downed.mc_medic_since))
-                downed.mc_medic_since = gettime();
-
-            need = getdvarfloat("class_medic_revive_time", 1.5);
-            if (medic hasperk("specialty_quickrevive"))
-                need = 0.15;
-            if (gettime() - downed.mc_medic_since >= need * 1000)
-            {
-                downed.mc_medic_since = undefined;
-                downed zm_laststand::revive_success(medic);
+                player.get_revive_time = undefined;
+                player.mc_medic_hook = undefined;
             }
         }
+        wait(0.5);
     }
+}
+
+// self is the reviver.
+function medic_revive_time(downed)
+{
+    if (self hasperk("specialty_quickrevive"))
+        return 0.15;
+    return getdvarfloat("class_medic_revive_time", 1.5);
 }
 
 // ---------------------------------------------------------------- Abilities

@@ -1,8 +1,11 @@
+#using scripts\shared\array_shared;
 #using scripts\shared\clientfield_shared;
 #using scripts\shared\demo_shared;
+#using scripts\shared\flag_shared;
 #using scripts\shared\laststand_shared;
 #using scripts\shared\util_shared;
 #using scripts\shared\visionset_mgr_shared;
+#using scripts\zm\_zm;
 #using scripts\zm\_zm_laststand;
 #using scripts\zm\_zm_perks;
 #using scripts\zm\_zm_pers_upgrades_functions;
@@ -29,6 +32,12 @@
 //      revive never runs (player is up, but the marker stays and weapons may not come back).
 //      revive_success and auto_revive are stock copies that skip the reviver's stat calls for
 //      slot 5+ (2026-12-12; stock source: decomp/stock, zm_common.ff).
+//   6. Match start: the stock game waits, with no time limit, until EVERY expected player has
+//      loaded. One slow or stuck client keeps everyone on the loading screen until it leaves.
+//      zm::onallplayersready is a stock copy that stops waiting join_wait_timeout seconds
+//      (default 60; 0 = stock, wait forever) after the first player is in. Whoever is still
+//      loading joins late. Solo mode still follows the expected player count. While it waits it
+//      logs "MORE_PLAYERS join_wait" every 15 s: connected/expected/playing and each player's state.
 // Turn off with: set plugin_more_players 0
 function autoexec __init__()
 {
@@ -348,4 +357,105 @@ detour scripts\zm\_zm_laststand::auto_revive(reviver, dont_enable_weapons)
 
     if (!isdefined(dont_enable_weapons) || dont_enable_weapons == 0)
         self zm_laststand::laststand_enable_player_weapons();
+}
+
+// Stock zm::onallplayersready with a time limit on the wait for every expected player
+// (see 6. above). Everything after the wait is unchanged, except that solo mode is decided by
+// the expected player count rather than by who happened to be in when the wait ended.
+detour scripts\zm\_zm::onallplayersready()
+{
+    timeout = gettime() + 5000;
+
+    while (isloadingcinematicplaying() || getnumexpectedplayers() == 0 && gettime() < timeout)
+        wait 0.1;
+
+    limit = getdvarint("join_wait_timeout", 60);
+    first_in = undefined;
+    next_report = undefined;
+    player_count_actual = 0;
+
+    while (getnumconnectedplayers() < getnumexpectedplayers() || player_count_actual != getnumexpectedplayers())
+    {
+        players = getplayers();
+        player_count_actual = 0;
+
+        for (i = 0; i < players.size; i++)
+        {
+            players[i] freezecontrols(1);
+
+            if (players[i].sessionstate == "playing")
+                player_count_actual++;
+        }
+
+        if (player_count_actual > 0 && !isdefined(first_in))
+            first_in = gettime();
+        // Every 15 s of waiting, log who the game is waiting for.
+        if (!isdefined(next_report))
+            next_report = gettime() + 15000;
+        if (gettime() >= next_report)
+        {
+            next_report = gettime() + 15000;
+            states = "";
+            for (i = 0; i < players.size; i++)
+            {
+                state = "none";
+                if (isdefined(players[i].sessionstate))
+                    state = players[i].sessionstate;
+                states += " " + players[i].name + "=" + state;
+            }
+            logprint("MORE_PLAYERS join_wait connected=" + getnumconnectedplayers() + " expected=" +
+                getnumexpectedplayers() + " playing=" + player_count_actual + " |" + states + "\n");
+        }
+        if (limit > 0 && isdefined(first_in) && gettime() - first_in >= limit * 1000)
+        {
+            logprint("MORE_PLAYERS join_wait_timeout after " + limit + "s: in=" + player_count_actual +
+                " connected=" + getnumconnectedplayers() + " expected=" + getnumexpectedplayers() + "\n");
+            break;
+        }
+
+        wait 0.1;
+    }
+
+    setinitialplayersconnected();
+    level flag::set("all_players_connected");
+    setdvar("all_players_are_connected", "1");
+
+    if (1 == getnumconnectedplayers() && getdvarint("scr_zm_enable_bots") == 1)
+    {
+        level thread zm::add_bots();
+        level flag::set("initial_players_connected");
+    }
+    else
+    {
+        players = getplayers();
+
+        if (players.size == 1 && getnumexpectedplayers() <= 1)
+        {
+            level flag::set("solo_game");
+            level.solo_lives_given = 0;
+
+            foreach (player in players)
+                player.lives = 0;
+
+            level zm::set_default_laststand_pistol(1);
+        }
+
+        level flag::set("initial_players_connected");
+        array::thread_all(getplayers(), &zm::initialblack);
+
+        while (!aretexturesloaded())
+            wait 0.05;
+
+        if (isdefined(level.added_initial_streamer_blackscreen))
+            wait(level.added_initial_streamer_blackscreen);
+
+        thread zm::start_zombie_logic_in_x_sec(3.0);
+    }
+
+    zm::set_intermission_point();
+    n_black_screen = 5.0;
+    level thread zm::fade_out_intro_screen_zm(n_black_screen, 1.5, 1);
+    wait(n_black_screen);
+    level.n_gameplay_start_time = gettime();
+    clientfield::set("game_start_time", level.n_gameplay_start_time);
 }

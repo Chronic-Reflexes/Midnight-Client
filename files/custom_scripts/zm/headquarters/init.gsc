@@ -51,6 +51,94 @@ function start()
     level thread watch_game_mode();
     level thread track_round();
     level thread load_player_settings();
+    level thread watch_wallbuy_ammo();
+}
+
+// Wall-buy ammo for a gun with HQ attachments. The stock wall buy refills the gun the player
+// would have without them (zm_weapons::get_weapon_with_attachments), not the one in hand, so it
+// charged the ammo price and gave nothing. When a player's score drops next to the wall buy of
+// the gun in their hands and that gun is such a variant, this refills the gun actually held
+// (Max Ammo upgrade included), or gives the points back if it was already full.
+function watch_wallbuy_ammo()
+{
+    level endon("end_game");
+    wait(1);
+    for (;;)
+    {
+        wait(0.05);
+        if (!isdefined(level._spawned_wallbuys))
+            continue;
+        players = getplayers();
+        for (index = 0; index < players.size; index++)
+        {
+            player = players[index];
+            if (!isdefined(player.score))
+                continue;
+            if (!isdefined(player.hq_wall_score))
+            {
+                player.hq_wall_score = player.score;
+                continue;
+            }
+            drop = player.hq_wall_score - player.score;
+            player.hq_wall_score = player.score;
+            if (drop <= 0 || !isalive(player))
+                continue;
+            if ((isdefined(player.hq_menu_open) && player.hq_menu_open) || isdefined(player.midnight_window_open))
+                continue;
+            player wallbuy_ammo_fix(drop);
+        }
+    }
+}
+
+function wallbuy_ammo_fix(drop)
+{
+    held = self getcurrentweapon();
+    if (!isdefined(held) || !is_gun(held))
+        return;
+    stock = zm_weapons::get_weapon_with_attachments(held);
+    if (!isdefined(stock) || stock == held)
+        return;
+
+    root = zm_weapons::get_base_weapon(held).rootweapon;
+    near = false;
+    foreach (wallbuy in level._spawned_wallbuys)
+    {
+        if (!isdefined(wallbuy.weapon) || !isdefined(wallbuy.origin))
+            continue;
+        if (wallbuy.weapon.rootweapon != root && wallbuy.weapon.rootweapon != held.rootweapon)
+            continue;
+        if (distance(self.origin, wallbuy.origin) > getdvarint("hq_wallbuy_range", 140))
+            continue;
+        // Only the wall-buy ammo prices count, so a door or perk bought next to the wall
+        // never refills the gun.
+        cost = zm_weapons::get_ammo_cost(wallbuy.weapon);
+        prices = array(cost, int(cost / 2), 4500, 2250, self zm_weapons::get_ammo_cost_for_weapon(held));
+        foreach (price in prices)
+        {
+            if (isdefined(price) && price == drop)
+                near = true;
+        }
+        if (near)
+            break;
+    }
+    if (!near)
+        return;
+
+    before = self ammo_with_held(held);
+    self givemaxammo(held);
+    if (isdefined(held.altweapon) && held.altweapon != level.weaponnone)
+        self givemaxammo(held.altweapon);
+    self refill_reserve(held);
+    if (self ammo_with_held(held) > before)
+    {
+        logprint("HQ wallbuy ammo refilled " + held.name + " for " + self.name + "\n");
+        return;
+    }
+    // Already full: the stock buy should not have charged.
+    self.hq_bonus_skip = gettime() + 300;
+    self exact_points(drop);
+    self.hq_wall_score = self.score;
+    self iprintln("Ammo already full: points returned");
 }
 
 // ---- Classes plugin ----
@@ -683,7 +771,9 @@ function spawn_box(origin, yaw, existing)
     box.ent.angles = (0, yaw, box_roll());
     box.ent setmodel(model);
 
-    trigger = spawn("trigger_radius_use", origin, 0, 64, 72);
+    // The use area must take in the whole box (the mystery box model is long), since the
+    // player has to be looking into it. Radius hq_use_radius (96), height hq_use_height (96).
+    trigger = spawn("trigger_radius_use", origin, 0, getdvarint("hq_use_radius", 96), getdvarint("hq_use_height", 96));
     trigger setcursorhint("HINT_NOICON");
     trigger usetriggerrequirelookat();
     trigger triggerignoreteam();

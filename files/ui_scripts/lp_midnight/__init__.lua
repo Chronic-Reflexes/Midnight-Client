@@ -37,6 +37,14 @@ local current = nil
 -- Folded left column headers. Kept while the menu is closed and reopened.
 local collapsed = {}
 local packet = { gen = nil, parts = {} }
+-- Every window this script made that may still be on screen. Closing goes through all of
+-- them, so a window is never left behind once `current` is cleared (ESC could do that).
+local windows = {}
+-- Poll ticks (150 ms each) since the server last said its window is open (PT| lines),
+-- since this game last closed its window, and since the mouse was last taken back.
+local quiet_ticks = 0
+local closed_ticks = 1000
+local mouse_ticks = 0
 
 local function split(text, sep)
 	local out = {}
@@ -102,23 +110,6 @@ local function set_mouse(controller, on)
 	end
 end
 
-local function close_local()
-	local menu = current
-
-	if menu == nil then
-		return
-	end
-
-	current = nil
-	set_mouse(menu.mmController or 0, false)
-
-	if menu.close ~= nil then
-		pcall(function()
-			menu:close()
-		end)
-	end
-end
-
 local function mouse_off(element)
 	if element.setHandleMouse ~= nil then
 		pcall(element.setHandleMouse, element, false)
@@ -127,8 +118,61 @@ local function mouse_off(element)
 	element.m_focusable = false
 end
 
+-- Hides a window and stops it taking clicks before closing it, so even if close() does not
+-- take it off the screen (the pause menu opening at the same moment) nothing is left usable.
+local function kill_window(menu)
+	if menu == nil or menu.mmDead then
+		return
+	end
+
+	menu.mmDead = true
+
+	for _, element in ipairs(menu.mmAll or {}) do
+		mouse_off(element)
+	end
+
+	mouse_off(menu)
+	pcall(function()
+		menu:setAlpha(0)
+	end)
+
+	if menu.close ~= nil then
+		pcall(function()
+			menu:close()
+		end)
+	end
+end
+
+local function close_local()
+	local menu = current
+	local controller = 0
+
+	if menu ~= nil then
+		controller = menu.mmController or 0
+	end
+
+	current = nil
+	closed_ticks = 0
+
+	for i = #windows, 1, -1 do
+		kill_window(windows[i])
+		windows[i] = nil
+	end
+
+	kill_window(menu)
+	set_mouse(controller, false)
+end
+
+-- For when there is no window to send from.
+local function send_raw(token)
+	if Engine.SendMenuResponse ~= nil then
+		pcall(Engine.SendMenuResponse, 0, "FullScreenBlack", "mm:" .. token)
+	end
+end
+
 local function add(menu, element, keep)
 	menu:addElement(element)
+	menu.mmAll[#menu.mmAll + 1] = element
 
 	if not keep then
 		menu.mmDynamic[#menu.mmDynamic + 1] = element
@@ -242,6 +286,12 @@ local function make_button(menu, x, y, w, h, label, color, on_click, on_right)
 	button.m_focusable = true
 
 	local function clicked()
+		-- A window that is being closed only finishes closing.
+		if menu.mmDead or menu ~= current then
+			close_local()
+			return true
+		end
+
 		-- Both events below fire for one click.
 		if os ~= nil and os.clock ~= nil then
 			local now = os.clock()
@@ -661,6 +711,7 @@ LUI.createMenu.LpMidnight = function(controller)
 	menu.menuName = "lp_midnight"
 	menu.mmController = controller
 	menu.mmDynamic = {}
+	menu.mmAll = {}
 	menu.mmSelected = {}
 	menu.anyControllerAllowed = true
 	menu.disablePopupOpenCloseAnim = true
@@ -701,11 +752,15 @@ LUI.createMenu.LpMidnight = function(controller)
 	end
 
 	if menu.AddButtonCallbackFunction ~= nil and Enum ~= nil and Enum.LUIButton ~= nil then
-		pcall(function()
-			menu:AddButtonCallbackFunction(menu, controller, Enum.LUIButton.LUI_KEY_XBB_PSCIRCLE, nil, escape, function()
-				return true
-			end, false)
-		end)
+		for _, key in ipairs({ "LUI_KEY_XBB_PSCIRCLE", "LUI_KEY_START" }) do
+			if Enum.LUIButton[key] ~= nil then
+				pcall(function()
+					menu:AddButtonCallbackFunction(menu, controller, Enum.LUIButton[key], nil, escape, function()
+						return true
+					end, false)
+				end)
+			end
+		end
 	end
 
 	if menu.makeFocusable ~= nil then
@@ -740,8 +795,12 @@ local function open_local()
 		menu:processEvent({ name = "menu_opened", controller = 0 })
 		menu:processEvent({ name = "gain_focus", controller = 0 })
 		current = menu
+		windows[#windows + 1] = menu
 		packet = { gen = nil, parts = {} }
 	end
+
+	quiet_ticks = 0
+	mouse_ticks = 0
 
 	set_mouse(current.mmController, true)
 	send(current, "ready")
@@ -993,9 +1052,19 @@ local function take(text)
 		return
 	end
 
+	-- The server sends PT| about once a second while it has the window open.
 	if string.sub(text, 1, 3) == "PT|" then
-		if current ~= nil and current.mmPoints ~= nil then
-			current.mmPoints:setText("Points: " .. with_commas(string.sub(text, 4)))
+		if current ~= nil then
+			quiet_ticks = 0
+
+			if current.mmPoints ~= nil then
+				current.mmPoints:setText("Points: " .. with_commas(string.sub(text, 4)))
+			end
+		elseif closed_ticks > 10 then
+			-- The server still has a window open that this game no longer shows, so the
+			-- player would stay frozen. Not right after a close, when lines are still on the way.
+			closed_ticks = 0
+			send_raw("close")
 		end
 		return
 	end
@@ -1188,15 +1257,80 @@ if LUI.UIText ~= nil and LUI.UIText.setText ~= nil then
 			return set_text(element, "", ...)
 		end
 
-		-- Server HUD text cannot carry a percent sign, so the scripts write "15 pct";
-		-- turn that back into "15%". Without this script it just reads "15 pct".
-		if type(text) == "string" and string.find(text, "%d pct") ~= nil then
-			text = string.gsub(text, "(%d) pct", "%1%%")
-		end
+		-- Do not put a percent sign back into game text here: the engine reads "%" in drawn
+		-- text as a format code and crashed the client (2026-12-13, Kowloon lobby class box).
 
 		return set_text(element, text, ...)
 	end
 end
+
+local function escape_pressed(event)
+	if type(event) ~= "table" or event.name ~= "gamepad_button" or event.down == false then
+		return false
+	end
+
+	local key = key_name(event.key) or key_name(event.keyName)
+
+	return key == "ESCAPE" or key == "ESC" or event.button == "start"
+end
+
+-- Runs every poll tick while a window is up.
+local function window_tick()
+	if current == nil then
+		if closed_ticks < 1000 then
+			closed_ticks = closed_ticks + 1
+		end
+		return
+	end
+
+	-- Several seconds without PT| means the server closed its window and the CLOSE line
+	-- was missed. Do not leave a window on screen during gameplay.
+	quiet_ticks = quiet_ticks + 1
+
+	if quiet_ticks > 30 then
+		close_local()
+		return
+	end
+
+	-- Closing the pause menu hands the mouse back to the game while the window is still up.
+	-- Take it back about once a second.
+	mouse_ticks = mouse_ticks + 1
+
+	if mouse_ticks >= 7 then
+		mouse_ticks = 0
+		set_mouse(current.mmController or 0, true)
+	end
+end
+
+-- The game loads this script again on joining a match, but the root hooks below are added
+-- only once. They call through LUI.mmHooks, which each load replaces with its own functions.
+LUI.mmHooks = {
+	tick = function()
+		poll_open_flag()
+		poll_scoreboard()
+		poll_loaded()
+		window_tick()
+	end,
+	event = function(event)
+		-- ESC closes the window here, before the game can open its pause menu over it.
+		if current ~= nil and escape_pressed(event) then
+			send(current, "close")
+			close_local()
+			return true
+		end
+
+		if open_key_pressed(event) then
+			send_open()
+		end
+
+		if type(event) == "table" and (event.name == "obituary" or event.name == "game_message")
+			and consume(event.message or event.text) then
+			return true
+		end
+
+		return false
+	end
+}
 
 if LUI.roots ~= nil then
 	for _, root in pairs({ LUI.roots.UIRoot0, LUI.roots.UIRootFull }) do
@@ -1213,20 +1347,21 @@ if LUI.roots ~= nil then
 			local process = root.processEvent
 
 			root.processEvent = function(self, event)
+				local hooks = LUI.mmHooks
+
 				if type(event) == "table" and event.name == "mm_open_poll" then
-					poll_open_flag()
-					poll_scoreboard()
-					poll_loaded()
+					if hooks ~= nil then
+						pcall(hooks.tick)
+					end
 					return true
 				end
 
-				if open_key_pressed(event) then
-					send_open()
-				end
+				if hooks ~= nil then
+					local ok, handled = pcall(hooks.event, event)
 
-				if type(event) == "table" and (event.name == "obituary" or event.name == "game_message")
-					and consume(event.message or event.text) then
-					return true
+					if ok and handled then
+						return true
+					end
 				end
 
 				return process(self, event)
