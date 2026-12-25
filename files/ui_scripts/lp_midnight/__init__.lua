@@ -63,8 +63,64 @@ local function split(text, sep)
 	end
 end
 
+local function dvar_on(name)
+	if Engine.DvarBool ~= nil then
+		local ok, value = pcall(Engine.DvarBool, nil, name)
+
+		if ok and (value == true or value == 1) then
+			return true
+		end
+	end
+
+	if Engine.DvarInt ~= nil then
+		local ok, value = pcall(Engine.DvarInt, nil, name)
+
+		if ok and type(value) == "number" and value ~= 0 then
+			return true
+		end
+	end
+
+	if Engine.DvarString ~= nil then
+		local ok, value = pcall(Engine.DvarString, nil, name)
+
+		if ok and (value == "1" or value == "true") then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function bit_set(bit)
+	if bit == nil or Engine.IsVisibilityBitSet == nil then
+		return false
+	end
+
+	local ok, value = pcall(Engine.IsVisibilityBitSet, 0, bit)
+
+	return ok and (value == true or value == 1)
+end
+
+-- Solo pause freezes the listen server, so it stops draining client commands.
+-- The 150 ms poll keeps running and would fill the command buffer until the
+-- game drops with a client command overflow.
+local function game_paused()
+	if dvar_on("cl_paused") or dvar_on("sv_paused") then
+		return true
+	end
+
+	-- Fallback when the pause dvars cannot be read: the pause menu is fullscreen.
+	-- Skip this while our own window is up, because that window also takes the UI.
+	if current == nil and Enum ~= nil and Enum.UIVisibilityBit ~= nil
+		and bit_set(Enum.UIVisibilityBit.BIT_HIDE_FOR_FULLSCREEN_MENU) then
+		return true
+	end
+
+	return false
+end
+
 local function send(menu, token)
-	if Engine.SendMenuResponse == nil then
+	if Engine.SendMenuResponse == nil or game_paused() then
 		return
 	end
 
@@ -165,7 +221,7 @@ end
 
 -- For when there is no window to send from.
 local function send_raw(token)
-	if Engine.SendMenuResponse ~= nil then
+	if Engine.SendMenuResponse ~= nil and not game_paused() then
 		pcall(Engine.SendMenuResponse, 0, "FullScreenBlack", "mm:" .. token)
 	end
 end
@@ -959,7 +1015,7 @@ end
 
 local function vote_command(text)
 	if text == "HELLO" then
-		if vote_ensure() then
+		if vote_ensure() and not game_paused() then
 			pcall(Engine.SendMenuResponse, 0, "FullScreenBlack", "mm:vc")
 		end
 	elseif text == "END" then
@@ -1159,7 +1215,7 @@ local function send_open()
 		last_open = now
 	end
 
-	if Engine.SendMenuResponse ~= nil then
+	if Engine.SendMenuResponse ~= nil and not game_paused() then
 		pcall(Engine.SendMenuResponse, 0, "FullScreenBlack", "mm:open")
 	end
 end
@@ -1181,8 +1237,11 @@ end
 
 -- Tells the server this game has finished loading ("mm:loaded"), so the server waits for it
 -- before sending a joining player windows and HUD text. The HUD-visible bit is off on the
--- loading screen. Sent every few seconds while the HUD is up, in case one was lost.
+-- loading screen. Sent a few times after the HUD comes up, in case one was lost, then stops.
+-- join_ready only needs the first one; repeating forever is what overflowed a paused solo game.
 local loaded_ticks = 0
+local loaded_sends = 0
+local LOADED_SEND_MAX = 8
 
 local function poll_loaded()
 	if Engine.IsVisibilityBitSet == nil or Enum == nil or Enum.UIVisibilityBit == nil
@@ -1194,6 +1253,11 @@ local function poll_loaded()
 
 	if not ok or not (visible == true or visible == 1) then
 		loaded_ticks = 0
+		loaded_sends = 0
+		return
+	end
+
+	if game_paused() or loaded_sends >= LOADED_SEND_MAX then
 		return
 	end
 
@@ -1201,14 +1265,17 @@ local function poll_loaded()
 
 	if loaded_ticks <= 0 then
 		loaded_ticks = 20
+		loaded_sends = loaded_sends + 1
 		pcall(Engine.SendMenuResponse, 0, "FullScreenBlack", "mm:loaded")
 	end
 end
 
 -- Tells the server when the scoreboard is open, so the HQ zombie counter and timers can
 -- show only then. Sent on every change, and again every few seconds in case one was lost.
+-- Nothing is sent while paused: the listen server is not reading commands then.
 local scoreboard_open = nil
 local scoreboard_ticks = 0
+local scoreboard_resync = false
 
 local function poll_scoreboard()
 	if Engine.IsVisibilityBitSet == nil or Enum == nil or Enum.UIVisibilityBit == nil
@@ -1223,11 +1290,18 @@ local function poll_scoreboard()
 	end
 
 	open = open == true or open == 1
+
+	if game_paused() then
+		scoreboard_resync = true
+		return
+	end
+
 	scoreboard_ticks = scoreboard_ticks + 1
 
-	if open ~= scoreboard_open or scoreboard_ticks >= 20 then
+	if scoreboard_resync or open ~= scoreboard_open or scoreboard_ticks >= 20 then
 		scoreboard_open = open
 		scoreboard_ticks = 0
+		scoreboard_resync = false
 		local flag = "0"
 
 		if open then
@@ -1276,6 +1350,11 @@ end
 
 -- Runs every poll tick while a window is up.
 local function window_tick()
+	-- Pause stops PT| heartbeats. Do not treat that as a missed CLOSE.
+	if game_paused() then
+		return
+	end
+
 	if current == nil then
 		if closed_ticks < 1000 then
 			closed_ticks = closed_ticks + 1
@@ -1304,8 +1383,21 @@ end
 
 -- The game loads this script again on joining a match, but the root hooks below are added
 -- only once. They call through LUI.mmHooks, which each load replaces with its own functions.
+-- Both UI roots can own a timer, so ignore a second tick in the same 100 ms.
+local last_tick_clock = 0
+
 LUI.mmHooks = {
 	tick = function()
+		if os ~= nil and os.clock ~= nil then
+			local now = os.clock()
+
+			if now - last_tick_clock < 0.1 then
+				return
+			end
+
+			last_tick_clock = now
+		end
+
 		poll_open_flag()
 		poll_scoreboard()
 		poll_loaded()
