@@ -45,6 +45,11 @@ local windows = {}
 local quiet_ticks = 0
 local closed_ticks = 1000
 local mouse_ticks = 0
+-- Automatic replies to server lines are limited too: the same line can be drawn again and
+-- again while a solo game is paused, and nothing reads the replies then.
+local AUTO_REPLY_MAX = 10
+local close_replies = 0
+local vote_replies = 0
 
 local function split(text, sep)
 	local out = {}
@@ -1015,10 +1020,13 @@ end
 
 local function vote_command(text)
 	if text == "HELLO" then
-		if vote_ensure() and not game_paused() then
+		if vote_ensure() and vote_replies < AUTO_REPLY_MAX and not game_paused() then
+			vote_replies = vote_replies + 1
 			pcall(Engine.SendMenuResponse, 0, "FullScreenBlack", "mm:vc")
 		end
 	elseif text == "END" then
+		vote_replies = 0
+
 		if vote ~= nil then
 			vote.data = nil
 			vote.seconds = nil
@@ -1090,6 +1098,7 @@ local function take(text)
 	end
 
 	if text == "OPEN" then
+		close_replies = 0
 		open_local()
 		return
 	end
@@ -1116,10 +1125,11 @@ local function take(text)
 			if current.mmPoints ~= nil then
 				current.mmPoints:setText("Points: " .. with_commas(string.sub(text, 4)))
 			end
-		elseif closed_ticks > 10 then
+		elseif closed_ticks > 10 and close_replies < AUTO_REPLY_MAX then
 			-- The server still has a window open that this game no longer shows, so the
 			-- player would stay frozen. Not right after a close, when lines are still on the way.
 			closed_ticks = 0
+			close_replies = close_replies + 1
 			send_raw("close")
 		end
 		return
@@ -1242,6 +1252,8 @@ end
 local loaded_ticks = 0
 local loaded_sends = 0
 local LOADED_SEND_MAX = 8
+-- Set when the HUD comes up (match start or restart), so poll_scoreboard reports afresh.
+local scoreboard_resync = false
 
 local function poll_loaded()
 	if Engine.IsVisibilityBitSet == nil or Enum == nil or Enum.UIVisibilityBit == nil
@@ -1266,16 +1278,26 @@ local function poll_loaded()
 	if loaded_ticks <= 0 then
 		loaded_ticks = 20
 		loaded_sends = loaded_sends + 1
+
+		if loaded_sends == 1 then
+			scoreboard_resync = true
+		end
+
 		pcall(Engine.SendMenuResponse, 0, "FullScreenBlack", "mm:loaded")
 	end
 end
 
 -- Tells the server when the scoreboard is open, so the HQ zombie counter and timers can
--- show only then. Sent on every change, and again every few seconds in case one was lost.
--- Nothing is sent while paused: the listen server is not reading commands then.
+-- show only then. Sent on every change, then repeated in case the server was not listening yet.
+-- The repeats MUST stay limited: a paused solo game reads no commands, the queue holds only
+-- about 128, and game_paused() cannot be relied on to notice every pause. Each repeat waits
+-- twice as long as the last (3 s, 6 s, 12 s...) and they stop after SCOREBOARD_REPEAT_MAX.
+local SCOREBOARD_REPEAT_TICKS = 20
+local SCOREBOARD_REPEAT_MAX = 10
 local scoreboard_open = nil
 local scoreboard_ticks = 0
-local scoreboard_resync = false
+local scoreboard_wait = SCOREBOARD_REPEAT_TICKS
+local scoreboard_repeats = 0
 
 local function poll_scoreboard()
 	if Engine.IsVisibilityBitSet == nil or Enum == nil or Enum.UIVisibilityBit == nil
@@ -1298,7 +1320,18 @@ local function poll_scoreboard()
 
 	scoreboard_ticks = scoreboard_ticks + 1
 
-	if scoreboard_resync or open ~= scoreboard_open or scoreboard_ticks >= 20 then
+	local changed = scoreboard_resync or open ~= scoreboard_open
+	local repeat_due = scoreboard_repeats < SCOREBOARD_REPEAT_MAX and scoreboard_ticks >= scoreboard_wait
+
+	if changed or repeat_due then
+		if changed then
+			scoreboard_wait = SCOREBOARD_REPEAT_TICKS
+			scoreboard_repeats = 0
+		else
+			scoreboard_wait = scoreboard_wait * 2
+			scoreboard_repeats = scoreboard_repeats + 1
+		end
+
 		scoreboard_open = open
 		scoreboard_ticks = 0
 		scoreboard_resync = false
